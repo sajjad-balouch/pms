@@ -26,6 +26,18 @@
         .mb-killa-label::before { display:none !important; border:0 !important; }
         /* Block/murabba number (e.g. 232/16) in the murabba centre, plain text */
         .mb-mur-label { background:transparent; border:0; box-shadow:none; color:#fca5a5; font-weight:800; font-size:13px; text-align:center; line-height:16px; text-shadow:0 1px 3px #000, 0 0 3px #000; white-space:nowrap; }
+        /* Bare zoom buttons (map ke upar right) */
+        .mb-zoom { display:flex; flex-direction:column; gap:6px; }
+        .mb-zoom button { width:44px; height:44px; border-radius:10px; background:#0f172a; color:#f8fafc; border:1px solid rgba(148,163,184,.45); font-size:18px; font-weight:800; cursor:pointer; box-shadow:0 2px 8px rgba(0,0,0,.45); display:flex; align-items:center; justify-content:center; }
+        .mb-zoom button:hover { background:#f59e0b; color:#0f172a; border-color:#f59e0b; }
+        .mb-zoom .mb-zl { text-align:center; font-size:11px; font-weight:800; color:#fde68a; background:#0f172acc; border-radius:6px; padding:2px 0; }
+        /* Search panel */
+        .mb-find { background:#0f1a30; border:1px solid rgba(245,158,11,.35); border-radius:.6rem; padding:.6rem; margin-bottom:.7rem; }
+        .mb-find select { appearance:auto; }
+        .mb-find label { display:block; color:#94a3b8; font-size:.72rem; margin:.35rem 0 .15rem; }
+        /* Dhoonda hua killa: chamakta peela border */
+        .mb-hl { animation: mbPulse 1s ease-in-out infinite; }
+        @keyframes mbPulse { 0%,100% { stroke-opacity:1; fill-opacity:.45; } 50% { stroke-opacity:.35; fill-opacity:.12; } }
         .mb-toast{ position:fixed; bottom:1rem; right:1rem; z-index:9999; background:#16a34a; color:#fff; padding:.5rem .9rem; border-radius:.6rem; font-weight:600; font-size:.85rem; display:none; }
     </style>
 
@@ -116,7 +128,25 @@
     <div class="mb-grid" wire:ignore>
         {{-- Sidebar --}}
         <div class="mb-side">
-            <input type="text" id="mbSearch" class="mb-input" style="margin-bottom:.6rem" placeholder="🔍 Search block: 232 ya 232/16">
+            <div class="mb-find">
+                <div class="text-white font-bold text-sm"><i class="fa-solid fa-magnifying-glass text-amber-400"></i> Murabba / Khasra dhoondein</div>
+                <label for="mbFindBlock">Block</label>
+                <select id="mbFindBlock" class="mb-input">
+                    <option value="">— Block chunein —</option>
+                    @foreach ($blocks as $b)
+                        <option value="{{ $b['block_no'] }}">Block {{ $b['block_no'] }}</option>
+                    @endforeach
+                </select>
+                <label for="mbFindMur">Murabba</label>
+                <select id="mbFindMur" class="mb-input" disabled><option value="">— Pehle block —</option></select>
+                <label for="mbFindKilla">Khasra / Killa</label>
+                <select id="mbFindKilla" class="mb-input" disabled><option value="">— Pehle murabba —</option></select>
+                <div class="flex gap-2 mt-2">
+                    <button type="button" class="mb-btn mb-btn-amber" id="mbFindGo" style="flex:1;justify-content:center"><i class="fa-solid fa-location-crosshairs"></i> Map par dikhao</button>
+                    <button type="button" class="mb-btn" id="mbFindClear" title="Saaf karein"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                <input type="text" id="mbSearch" class="mb-input mt-2" placeholder="Ya likhein: 232/16/15 aur Enter">
+            </div>
             <div class="mb-hint mb-2">Blocks ({{ count($blocks) }}) — click to select, then place on the map.</div>
             <div id="mbBlocks">
                 @foreach ($blocks as $b)
@@ -176,9 +206,39 @@
     const map = L.map('mbMap', {
         center: [MOUZA.center_lat || 30.5, MOUZA.center_lon || 71.5],
         zoom: MOUZA.center_lat ? (MOUZA.zoom || 16) : 7,
-        layers: [L.tileLayer('https://{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', { maxZoom:21, subdomains:['mt0','mt1','mt2','mt3'], attribution:'Google' })],
+        maxZoom: 21,
+        zoomControl: false,          // apne bare buttons neeche
+        zoomSnap: 0.5, zoomDelta: 1, // aadha-aadha zoom, smooth
+        wheelPxPerZoomLevel: 90,     // mouse wheel se aaram se zoom
+        layers: [L.tileLayer('https://{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', { maxZoom:21, maxNativeZoom:20, subdomains:['mt0','mt1','mt2','mt3'], attribution:'Google' })],
     });
     L.control.scale({ imperial:true, metric:true }).addTo(map);
+
+    // ---- Bare zoom buttons: + / − / poora mouza / selected block ----
+    const ZoomCtl = L.Control.extend({
+        options: { position:'topright' },
+        onAdd(){
+            const box = L.DomUtil.create('div', 'mb-zoom');
+            box.innerHTML =
+                '<button type="button" data-z="in" title="Zoom in (+)"><i class="fa-solid fa-plus"></i></button>' +
+                '<button type="button" data-z="out" title="Zoom out (−)"><i class="fa-solid fa-minus"></i></button>' +
+                '<button type="button" data-z="all" title="Poora mouza dikhao"><i class="fa-solid fa-expand"></i></button>' +
+                '<button type="button" data-z="sel" title="Chuna hua block / khasra"><i class="fa-solid fa-crosshairs"></i></button>' +
+                '<div class="mb-zl" id="mbZl"></div>';
+            L.DomEvent.disableClickPropagation(box); L.DomEvent.disableScrollPropagation(box);
+            box.addEventListener('click', e => {
+                const z = e.target.closest('button')?.dataset.z; if (!z) return;
+                if (z === 'in') map.zoomIn(1);
+                else if (z === 'out') map.zoomOut(1);
+                else if (z === 'all') fitAllBlocks();
+                else if (z === 'sel') zoomToSelection();
+            });
+            return box;
+        },
+    });
+    map.addControl(new ZoomCtl());
+    const zl = () => { const el = document.getElementById('mbZl'); if (el) el.textContent = 'Z ' + (Math.round(map.getZoom()*2)/2); };
+    map.on('zoomend', zl); zl();
     map.createPane('murLabels'); map.getPane('murLabels').style.zIndex = 680; // murabba numbers above killa tooltips
 
     // mutable state
@@ -253,7 +313,7 @@
 
     // selection + controls
     const controls = document.getElementById('mbControls');
-    function selectBlock(no){
+    function selectBlock(no, keepView){
         selNo = String(no);
         document.querySelectorAll('.blk-row').forEach(r => r.classList.toggle('active', r.dataset.block === selNo));
         controls.style.display = 'block';
@@ -267,7 +327,7 @@
         const b2 = blockByNo(no);
         if (b2.anchor_lat != null){
             addAnchorMarker(b2);
-            map.setView([+b2.anchor_lat, +b2.anchor_lon], Math.max(map.getZoom(), 16));
+            if (!keepView) map.setView([+b2.anchor_lat, +b2.anchor_lon], Math.max(map.getZoom(), 16));
         }
     }
 
@@ -424,26 +484,104 @@
     window._fitGrid = fitGrid;
     document.getElementById('mbSaveAll').addEventListener('click', saveAll);
 
-    // ---- Search: jump to any block (232) or murabba (232/16) ----
-    function doSearch(q){
-        q = (q||'').trim();
-        if (!q) return;
-        const parts = q.split(/[\/\s,-]+/);
-        const blockNo = parts[0];
+    // ---- Zoom helpers ----
+    function fitAllBlocks(){
+        let bounds = null;
+        state.forEach(b => {
+            const built = buildBlock(b); if (!built || !built.outlines.features.length) return;
+            const bb = L.geoJSON(built.outlines).getBounds();
+            bounds = bounds ? bounds.extend(bb) : bb;
+        });
+        if (bounds) map.flyToBounds(bounds.pad(0.08), { duration:0.6 });
+        else toast('Abhi koi block place nahi hua.');
+    }
+    let lastFocus = null; // aakhri dhoonde gaye block/murabba/killa ki bounds
+    function zoomToSelection(){
+        if (lastFocus){ map.flyToBounds(lastFocus, { duration:0.6, maxZoom:20 }); return; }
+        const b = selNo && blockByNo(selNo), built = b && buildBlock(b);
+        if (built && built.outlines.features.length){ map.flyToBounds(L.geoJSON(built.outlines).getBounds().pad(0.1), { duration:0.6 }); return; }
+        toast('Pehle koi block / khasra chunein.');
+    }
+
+    // ---- Search: Block → Murabba → Khasra (killa) ----
+    let hlLayer = null;
+    function clearHighlight(){ if (hlLayer){ map.removeLayer(hlLayer); hlLayer = null; } }
+
+    // Ek jagah: block, block/murabba ya block/murabba/killa par le jao aur chamka do
+    function goTo(blockNo, murNo, killaNo){
         const b = blockByNo(blockNo);
         if (!b){ toast('Block ' + blockNo + ' is mouza mein nahi.'); return; }
-        if (b.anchor_lat == null){ toast('Block ' + blockNo + ' abhi place nahi hua — Auto-arrange karein.'); return; }
-        const built = buildBlock(b);
-        if (!built){ return; }
-        let target = null;
-        if (parts[1]){
-            const murNo = parseInt(parts[1], 10);
-            const m = built.murs.find(x => x.no === murNo);
-            if (m) target = [m.center[1], m.center[0]];
-            else toast('Murabba ' + murNo + ' is block mein (Excel mein) nahi — block par le jata hun.');
+        if (b.anchor_lat == null){ toast('Block ' + blockNo + ' abhi place nahi hua — pehle Auto-arrange karein.'); return; }
+        selectBlock(blockNo, true);                 // sidebar + controls bhi isi block par
+        const built = buildBlock(b); if (!built) return;
+        clearHighlight();
+        let feats = built.outlines.features, label = 'Block ' + blockNo, maxZ = 17, warn = null;
+        if (murNo){
+            const mf = built.outlines.features.filter(f => f.properties.murabba === murNo);
+            if (!mf.length){ warn = 'Murabba ' + murNo + ' is block ki Excel mein nahi — block dikha raha hun.'; }
+            else { feats = mf; label = blockNo + '/' + murNo; maxZ = 18.5; }
         }
-        if (!target){ try { target = L.geoJSON(built.outlines).getBounds().getCenter(); } catch(e){} }
-        if (target){ selectBlock(blockNo); map.flyTo(target, 17); }
+        if (murNo && killaNo && !warn){
+            const kf = built.killas.features.filter(f => f.properties.murabba === murNo && f.properties.killa === killaNo);
+            if (!kf.length){ warn = 'Khasra ' + murNo + '//' + killaNo + ' Excel mein nahi — murabba dikha raha hun.'; }
+            else { feats = kf; label = 'Khasra ' + blockNo + '/' + murNo + '//' + killaNo; maxZ = 20; }
+        }
+        const fc = { type:'FeatureCollection', features:feats };
+        hlLayer = L.geoJSON(fc, { interactive:false, style:{ color:'#facc15', weight:4, fillColor:'#facc15', fillOpacity:.35, className:'mb-hl' } }).addTo(map);
+        lastFocus = hlLayer.getBounds().pad(feats.length === 1 && killaNo ? 1.2 : 0.15);
+        map.flyToBounds(lastFocus, { duration:0.8, maxZoom:maxZ });
+        toast(warn || (label + ' — mil gaya'));
+    }
+
+    const fB = document.getElementById('mbFindBlock'), fM = document.getElementById('mbFindMur'), fK = document.getElementById('mbFindKilla');
+    function fillSelect(sel, items, empty, fmt){
+        sel.innerHTML = '<option value="">' + empty + '</option>' + items.map(v => '<option value="' + v + '">' + fmt(v) + '</option>').join('');
+        sel.disabled = !items.length;
+    }
+    function murabbasOf(blockNo){
+        const mm = MURABBAS[blockNo] || {};
+        return Object.keys(mm).filter(k => (mm[k] || []).length).map(Number).sort((a,b) => a-b);
+    }
+    function killasOf(blockNo, murNo){
+        const mm = MURABBAS[blockNo] || {};
+        return (mm[murNo] || mm[String(murNo)] || []).map(Number).sort((a,b) => a-b);
+    }
+    fB.addEventListener('change', () => {
+        const bn = fB.value;
+        fillSelect(fM, bn ? murabbasOf(bn) : [], bn ? '— Saara block —' : '— Pehle block —', v => 'Murabba ' + v + '  (' + killasOf(bn, v).length + ' killay)');
+        fillSelect(fK, [], '— Pehle murabba —', v => v);
+        if (bn) goTo(bn);
+    });
+    fM.addEventListener('change', () => {
+        const bn = fB.value, mn = parseInt(fM.value, 10);
+        fillSelect(fK, mn ? killasOf(bn, mn) : [], mn ? '— Saara murabba —' : '— Pehle murabba —', v => 'Khasra ' + mn + '//' + v);
+        if (bn) goTo(bn, mn || null);
+    });
+    fK.addEventListener('change', () => {
+        const bn = fB.value, mn = parseInt(fM.value, 10), kn = parseInt(fK.value, 10);
+        if (bn) goTo(bn, mn || null, kn || null);
+    });
+    document.getElementById('mbFindGo').addEventListener('click', () => {
+        if (!fB.value){ toast('Pehle block chunein.'); return; }
+        goTo(fB.value, parseInt(fM.value, 10) || null, parseInt(fK.value, 10) || null);
+    });
+    document.getElementById('mbFindClear').addEventListener('click', () => {
+        fB.value = ''; fillSelect(fM, [], '— Pehle block —', v => v); fillSelect(fK, [], '— Pehle murabba —', v => v);
+        document.getElementById('mbSearch').value = ''; clearHighlight(); lastFocus = null;
+    });
+
+    // Text search: 232 · 232/16 · 232/16/15 · 232/16//15
+    function doSearch(q){
+        const parts = (q||'').trim().split(/[\/\s,-]+/).filter(Boolean);
+        if (!parts.length) return;
+        const bn = parts[0], mn = parseInt(parts[1], 10) || null, kn = parseInt(parts[2], 10) || null;
+        if (blockByNo(bn)){   // dropdowns bhi wahi dikhayein (bina change event ke, warna map do baar udega)
+            fB.value = bn;
+            fillSelect(fM, murabbasOf(bn), '— Saara block —', v => 'Murabba ' + v + '  (' + killasOf(bn, v).length + ' killay)');
+            fillSelect(fK, mn ? killasOf(bn, mn) : [], mn ? '— Saara murabba —' : '— Pehle murabba —', v => 'Khasra ' + mn + '//' + v);
+            fM.value = mn ? String(mn) : ''; fK.value = kn ? String(kn) : '';
+        }
+        goTo(bn, mn, kn);
     }
     document.getElementById('mbSearch').addEventListener('keydown', e => { if (e.key === 'Enter'){ e.preventDefault(); doSearch(e.target.value); } });
 
