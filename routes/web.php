@@ -70,6 +70,7 @@ use App\Livewire\Tools\ZakatCalculator;
 use App\Livewire\Tools\CvMaker;
 use App\Livewire\Tools\ToolsIndex;
 use App\Livewire\Tools\GovernmentLinks;
+use App\Livewire\Tools\MouzaMap;
 
 // Public Routes
 Route::get('/', function () {
@@ -111,6 +112,7 @@ Route::middleware(['web'])->group(function () {
      * 
      * */
     Route::get('/tools', ToolsIndex::class)->name('tools.index');
+    Route::get('/tools/mouza-map', MouzaMap::class)->name('tools.mouza-map');
     Route::get('/tools/government-links', GovernmentLinks::class)->name('tools.government-links');
     Route::get('/tools/legal-scanner', PropertyLegalScanner::class)->name('tools.legal-scanner');
     Route::get('/tools/registry-tax-calculator', UserTax::class)->name('tools.tax-calculator');
@@ -157,6 +159,7 @@ Route::middleware(['auth'])->group(function () {
     // Admin Routes
     Route::middleware(['role:admin'])->prefix('admin')->name('admin.')->group(function () {
         Route::get('/dashboard', AdminDashboard::class)->name('dashboard');
+        Route::get('/mouza-builder', \App\Livewire\Admin\MouzaBuilder::class)->name('mouza-builder');
 
         Route::get('/properties/create', CreateProperty::class)->name('properties.create');
 

@@ -2,6 +2,7 @@
 <html lang="en" class="scroll-smooth">
 <head>
     <meta charset="UTF-8">
+    @include('partials.img-fallback')
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ $title ?? 'PrimeEstates | Exclusive Properties & Luxury Living' }}</title>
     <!-- Tailwind CSS CDN or Compiled Vite Assets -->

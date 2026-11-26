@@ -8,6 +8,17 @@ class ToolCatalog
     public static function all(): array
     {
         return [
+            'mouza' => [
+                'route' => 'tools.mouza-map', 'icon' => 'fa-map-location-dot',
+                'name' => 'Mouza Map (Naqsha)',
+                'seo' => 'Mouza Map with Murabba and Killa Grid on Satellite',
+                'desc' => 'Open the mouza map, find a murabba and killa on satellite imagery, and measure any plot in kanal and marla.',
+                'guide' => [
+                    'Pick a mouza, then a murabba. Its killas appear as a numbered grid you can tap to see the killa number and area.',
+                    'Use the draw tools to measure a plot or a boundary. Area shows in kanal, marla and acre; distance in feet and metres.',
+                    'The demo mouza is sample data drawn on satellite imagery. Real mouza, murabba and killa boundaries are added separately from the revenue record.',
+                ],
+            ],
             'scanner' => [
                 'route' => 'tools.legal-scanner', 'icon' => 'fa-file-circle-check',
                 'name' => 'Property Document Checker',

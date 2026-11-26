@@ -2,6 +2,7 @@
 <html lang="{{ str_replace('_', '-', app()->getLocale()) }}" dir="{{ app()->getLocale() == 'ur' ? 'rtl' : 'ltr' }}" class="dark">
 <head>
     <meta charset="utf-8">
+    @include('partials.img-fallback')
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <meta name="facebook-domain-verification" content="0euryzc4bk3zu3xheravcmf8iloetv" />
@@ -100,6 +101,13 @@
                        class="flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-semibold transition-all {{ request()->routeIs('admin.cities*') ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20' : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900' }}">
                         <i class="fa-solid fa-city text-lg {{ request()->routeIs('admin.cities*') ? 'text-amber-400' : 'text-slate-500' }}"></i>
                         <span>{{ __('Cities') }}</span>
+                    </a>
+
+                    <!-- Mouza Map Builder Nav Link -->
+                    <a href="{{ route('admin.mouza-builder') }}"
+                       class="flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-semibold transition-all {{ request()->routeIs('admin.mouza-builder*') ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20' : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900' }}">
+                        <i class="fa-solid fa-map-location-dot text-lg {{ request()->routeIs('admin.mouza-builder*') ? 'text-amber-400' : 'text-slate-500' }}"></i>
+                        <span>{{ __('Mouza Map Builder') }}</span>
                     </a>
 
                     <a href="{{ route('admin.properties.create') }}" 
