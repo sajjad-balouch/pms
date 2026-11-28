@@ -35,9 +35,6 @@
         .mb-find { background:#0f1a30; border:1px solid rgba(245,158,11,.35); border-radius:.6rem; padding:.6rem; margin-bottom:.7rem; }
         .mb-find select { appearance:auto; }
         .mb-find label { display:block; color:#94a3b8; font-size:.72rem; margin:.35rem 0 .15rem; }
-        /* Dhoonda hua killa: chamakta peela border */
-        .mb-hl { animation: mbPulse 1s ease-in-out infinite; }
-        @keyframes mbPulse { 0%,100% { stroke-opacity:1; fill-opacity:.45; } 50% { stroke-opacity:.35; fill-opacity:.12; } }
         .mb-toast{ position:fixed; bottom:1rem; right:1rem; z-index:9999; background:#16a34a; color:#fff; padding:.5rem .9rem; border-radius:.6rem; font-weight:600; font-size:.85rem; display:none; }
     </style>
 
@@ -145,7 +142,8 @@
                     <button type="button" class="mb-btn mb-btn-amber" id="mbFindGo" style="flex:1;justify-content:center"><i class="fa-solid fa-location-crosshairs"></i> Map par dikhao</button>
                     <button type="button" class="mb-btn" id="mbFindClear" title="Saaf karein"><i class="fa-solid fa-xmark"></i></button>
                 </div>
-                <input type="text" id="mbSearch" class="mb-input mt-2" placeholder="Ya likhein: 232/16/15 aur Enter">
+                <input type="text" id="mbSearch" class="mb-input mt-2" placeholder="Ya likhein: 233/1 ya 233/1/5 → Enter">
+                <div id="mbFindStatus" class="mt-1" style="font-size:.75rem;font-weight:700;min-height:1em"></div>
             </div>
             <div class="mb-hint mb-2">Blocks ({{ count($blocks) }}) — click to select, then place on the map.</div>
             <div id="mbBlocks">
@@ -210,7 +208,64 @@
         zoomControl: false,          // apne bare buttons neeche
         zoomSnap: 0.5, zoomDelta: 1, // aadha-aadha zoom, smooth
         wheelPxPerZoomLevel: 90,     // mouse wheel se aaram se zoom
-        layers: [L.tileLayer('https://{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', { maxZoom:21, maxNativeZoom:20, subdomains:['mt0','mt1','mt2','mt3'], attribution:'Google' })],
+        preferCanvas: true,          // hazaron killay SVG ke bajaye ek canvas par: zoom/pan tez
+        renderer: L.canvas({ padding: 0.5 }),
+        layers: [L.tileLayer('https://{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', {
+            maxZoom:21, maxNativeZoom:20, subdomains:['mt0','mt1','mt2','mt3'], attribution:'Google',
+            updateWhenZooming:false, keepBuffer:4, // zoom ke dauraan tiles baar baar load na hon
+        })],
+    });
+
+    // ---- Accurate metres ↔ degrees (WGS84), latitude ke hisaab se ----
+    // Pehle dono taraf 111320 m/° tha; 29° par asal ~110,850 m/° (lat) hai — 0.4% farq = 5 km par ~20 m.
+    function mPerDeg(latDeg){
+        const p = latDeg*Math.PI/180;
+        return {
+            lat: 111132.954 - 559.822*Math.cos(2*p) + 1.175*Math.cos(4*p),
+            lon: 111412.84*Math.cos(p) - 93.5*Math.cos(3*p) + 0.118*Math.cos(5*p),
+        };
+    }
+
+    // ---- Killa / murabba numbers: ek canvas par, sirf screen par nazar aane wale ----
+    // (Pehle har killa ka alag HTML tooltip tha — 2000+ elements, har zoom par hang.)
+    const LabelLayer = L.Layer.extend({
+        initialize(){ this.groups = {}; this._raf = 0; },
+        setGroup(key, items){ if (items) this.groups[key] = items; else delete this.groups[key]; this.refresh(); },
+        refresh(){ if (!this._map || this._raf) return; this._raf = requestAnimationFrame(() => { this._raf = 0; this.redraw(); }); },
+        onAdd(m){
+            this._c = L.DomUtil.create('canvas', '', m.getPane('murLabels'));
+            Object.assign(this._c.style, { position:'absolute', pointerEvents:'none' });
+            m.on('moveend zoomend viewreset resize', this.redraw, this);
+            m.on('zoomstart', this._hide, this);
+            this.redraw();
+        },
+        onRemove(m){ m.off('moveend zoomend viewreset resize', this.redraw, this); m.off('zoomstart', this._hide, this); this._c.remove(); },
+        _hide(){ this._c.style.display = 'none'; },
+        redraw(){
+            const m = this._map; if (!m) return;
+            const size = m.getSize(), pad = 0.3, dpr = window.devicePixelRatio || 1;
+            const w = Math.round(size.x*(1+2*pad)), h = Math.round(size.y*(1+2*pad));
+            const tl = m.containerPointToLayerPoint([-size.x*pad, -size.y*pad]);
+            const c = this._c;
+            L.DomUtil.setPosition(c, tl);
+            c.width = w*dpr; c.height = h*dpr; c.style.width = w+'px'; c.style.height = h+'px'; c.style.display = '';
+            const ctx = c.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,w,h);
+            const z = m.getZoom();
+            if (z < 14) return;                       // door se sirf lines; numbers nahi (saaf + tez)
+            const showK = z >= 16;
+            ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#000';
+            const kFont = '800 ' + (z >= 18 ? 14 : 12) + 'px Arial,sans-serif', mFont = '800 ' + (z >= 17 ? 15 : 13) + 'px Arial,sans-serif';
+            for (const key in this.groups){
+                for (const it of this.groups[key]){
+                    if (it.k && !showK) continue;
+                    const p = m.latLngToLayerPoint(it.ll), x = p.x - tl.x, y = p.y - tl.y;
+                    if (x < -40 || y < -20 || x > w+40 || y > h+20) continue;   // screen se bahar: chhor do
+                    ctx.font = it.k ? kFont : mFont; ctx.lineWidth = 3;
+                    ctx.strokeText(it.t, x, y);
+                    ctx.fillStyle = it.k ? '#fde68a' : '#fca5a5'; ctx.fillText(it.t, x, y);
+                }
+            }
+        },
     });
     L.control.scale({ imperial:true, metric:true }).addTo(map);
 
@@ -239,7 +294,8 @@
     map.addControl(new ZoomCtl());
     const zl = () => { const el = document.getElementById('mbZl'); if (el) el.textContent = 'Z ' + (Math.round(map.getZoom()*2)/2); };
     map.on('zoomend', zl); zl();
-    map.createPane('murLabels'); map.getPane('murLabels').style.zIndex = 680; // murabba numbers above killa tooltips
+    map.createPane('murLabels'); map.getPane('murLabels').style.zIndex = 680; // numbers lines ke upar
+    const labels = new LabelLayer().addTo(map);
 
     // mutable state
     const state = BLOCKS.map(b => ({ ...b, bearing: b.bearing ?? MOUZA.bearing ?? 0, killa_m: b.killa_m ?? MOUZA.killa_m ?? 63.6, anchor_murabba: b.anchor_murabba || 1, anchor_killa: b.anchor_killa || 1 }));
@@ -258,13 +314,26 @@
         return { murabba:m, killa: ks[0] || 1 };
     }
 
-    function buildBlock(b){
+    // Block ka local grid (metres; x = east, y = north, block ka SW kona = 0,0) → [lon, lat]
+    function blockFrame(b){
         if (b.anchor_lat == null || b.anchor_lon == null) return null;
-        const s = b.killa_m, A = { murabba: b.anchor_murabba, killa: b.anchor_killa, lat: +b.anchor_lat, lon: +b.anchor_lon };
+        const s = +b.killa_m || 63.6, A = { murabba: b.anchor_murabba || 1, killa: b.anchor_killa || 1, lat: +b.anchor_lat, lon: +b.anchor_lon };
         const aM = murabbaCell(A.murabba), aK = killaCell(A.killa);
         const acx = (aM.col*5 + aK.col + 0.5)*s, acy = ((19-(aM.top*5+aK.top))+0.5)*s; // y increases north; row 0 = top
-        const th = (b.bearing||0)*Math.PI/180, cos=Math.cos(th), sin=Math.sin(th), latR=A.lat*Math.PI/180;
-        const pt = (lx,ly) => { const e=lx-acx, n=ly-acy, eT=e*cos+n*sin, nT=-e*sin+n*cos; return [A.lon + eT/(111320*Math.cos(latR)), A.lat + nT/111320]; };
+        const th = (b.bearing||0)*Math.PI/180, cos=Math.cos(th), sin=Math.sin(th), k = mPerDeg(A.lat);
+        const pt = (lx,ly) => { const e=lx-acx, n=ly-acy, eT=e*cos+n*sin, nT=-e*sin+n*cos; return [A.lon + eT/k.lon, A.lat + nT/k.lat]; };
+        return { s, pt, A };
+    }
+    // Grid se seedha kone nikalo — Excel mein ho ya na ho, murabba/killa ki asal jagah
+    function cellCorners(f, x, y, w, h){ return [f.pt(x,y), f.pt(x+w,y), f.pt(x+w,y+h), f.pt(x,y+h)]; }
+    function blockCorners(f){ return cellCorners(f, 0, 0, 20*f.s, 20*f.s); }
+    function murabbaCorners(f, mNo){ const mc = murabbaCell(mNo); return cellCorners(f, mc.col*5*f.s, (3-mc.top)*5*f.s, 5*f.s, 5*f.s); }
+    function killaCorners(f, mNo, kNo){ const mc = murabbaCell(mNo), kc = killaCell(kNo); return cellCorners(f, (mc.col*5+kc.col)*f.s, (19-(mc.top*5+kc.top))*f.s, f.s, f.s); }
+    const toBounds = corners => L.latLngBounds(corners.map(c => [c[1], c[0]]));
+
+    function buildBlock(b){
+        const f = blockFrame(b); if (!f) return null;
+        const s = f.s, pt = f.pt, A = f.A;
         const rect = (x,y,w,h,props) => ({ type:'Feature', properties:props, geometry:{ type:'Polygon', coordinates:[[pt(x,y),pt(x+w,y),pt(x+w,y+h),pt(x,y+h),pt(x,y)]] } });
         const killas=[], outlines=[], murs=[];
         const owned = MURABBAS[b.block_no] || {};
@@ -278,7 +347,7 @@
             for (let kNo=1; kNo<=25; kNo++){
                 if (list.indexOf(kNo) === -1) continue; // only the killas written in the Excel
                 const kc = killaCell(kNo), gx=mx0+kc.col, gy=19-(mc.top*5+kc.top);
-                killas.push(rect(gx*s, gy*s, s, s, { murabba:mNo, killa:kNo, owned:true }));
+                killas.push(rect(gx*s, gy*s, s, s, { murabba:mNo, killa:kNo, owned:true, c: pt((gx+0.5)*s, (gy+0.5)*s) }));
             }
         }
         return { killas:{type:'FeatureCollection',features:killas}, outlines:{type:'FeatureCollection',features:outlines}, murs, anchorLatLng:[A.lat, A.lon] };
@@ -288,22 +357,27 @@
         const b = blockByNo(no);
         if (layers[no]) { map.removeLayer(layers[no]); delete layers[no]; }
         const built = buildBlock(b);
-        if (!built) return null;
-        const selected = String(no) === String(selNo);
+        if (!built){ labels.setGroup(no, null); return null; }
         const grp = L.layerGroup().addTo(map);
         // Killas first; then murabba outlines ON TOP so the red murabba lines stay visible over the green killas.
-        L.geoJSON(built.killas, {
-            filter: f => selected || f.properties.owned,
-            style: f => f.properties.owned ? { color:'#16a34a', weight:1, fillColor:'#22c55e', fillOpacity:0.3 } : { color:'#fbbf24', weight:0.7, fillColor:'#fbbf24', fillOpacity:0.04, dashArray:'3 3' },
-            onEachFeature: (f,l) => { if (f.properties.owned) l.bindTooltip(String(f.properties.killa), { permanent:true, direction:'center', className:'mb-killa-label' }); },
-        }).addTo(grp);
-        L.geoJSON(built.outlines, { style:{ color:'#ef4444', weight:2.5, fill:false } }).addTo(grp);
-        built.murs.forEach(m => L.marker([m.center[1], m.center[0]], { interactive:false, pane:'murLabels', icon:L.divIcon({ className:'mb-mur-label', html:no+'/'+m.no, iconSize:[64,16], iconAnchor:[32,8] }) }).addTo(grp));
+        L.geoJSON(built.killas, { interactive:false, style:{ color:'#16a34a', weight:1, fillColor:'#22c55e', fillOpacity:0.3 } }).addTo(grp);
+        L.geoJSON(built.outlines, { interactive:false, style:{ color:'#ef4444', weight:2.5, fill:false } }).addTo(grp);
         layers[no] = grp;
+        // Numbers canvas par (killa beech mein, murabba upar ke kinare ke paas)
+        const items = built.killas.features.map(f => ({ k:true, t:String(f.properties.killa), ll:[f.properties.c[1], f.properties.c[0]] }));
+        built.murs.forEach(m => items.push({ k:false, t:no+'/'+m.no, ll:[m.center[1], m.center[0]] }));
+        labels.setGroup(no, items);
         return built;
     }
 
     function renderAll(){ state.forEach(b => renderBlock(b.block_no)); }
+    // Drag ke dauraan: ek frame mein ek hi dafa redraw (system hang na ho)
+    let renderRaf = 0, renderWhich = null;
+    function renderSoon(no){
+        renderWhich = (renderWhich === null || renderWhich === no) ? no : '*';
+        if (renderRaf) return;
+        renderRaf = requestAnimationFrame(() => { const w = renderWhich; renderRaf = 0; renderWhich = null; if (w === '*') renderAll(); else renderBlock(w); });
+    }
 
     function fitPlaced(){
         const pts = [];
@@ -323,7 +397,7 @@
         document.getElementById('mbBearingN').value = b.bearing||0;
         document.getElementById('mbKilla').value = b.killa_m||63.6;
         if (anchorMarker){ map.removeLayer(anchorMarker); anchorMarker=null; }
-        renderAll();
+        // (Pehle yahan poora mouza dobara banta tha — har click/search par hang. Ab zaroorat nahi.)
         const b2 = blockByNo(no);
         if (b2.anchor_lat != null){
             addAnchorMarker(b2);
@@ -335,7 +409,7 @@
         if (anchorMarker){ map.removeLayer(anchorMarker); }
         anchorMarker = L.marker([+b.anchor_lat, +b.anchor_lon], { draggable:true, zIndexOffset:1500 }).addTo(map);
         // Live: only the dragged block moves. On release: the whole mouza re-arranges from this block.
-        anchorMarker.on('drag', e => { const ll=e.target.getLatLng(); b.anchor_lat=ll.lat; b.anchor_lon=ll.lng; renderBlock(b.block_no); });
+        anchorMarker.on('drag', e => { const ll=e.target.getLatLng(); b.anchor_lat=ll.lat; b.anchor_lon=ll.lng; renderSoon(b.block_no); });
         anchorMarker.on('dragend', e => { const ll=e.target.getLatLng(); b.anchor_lat=ll.lat; b.anchor_lon=ll.lng; autoArrange(b.block_no, false); toast('Position set — poora mouza is block se arrange ho gaya. Save all se mehfooz karein.'); });
     }
 
@@ -356,10 +430,10 @@
 
     // bearing + killa controls
     const bR = document.getElementById('mbBearing'), bN = document.getElementById('mbBearingN'), kN = document.getElementById('mbKilla');
-    function applyBearing(v){ const b=blockByNo(selNo); if(!b) return; b.bearing=parseFloat(v)||0; bR.value=b.bearing; bN.value=b.bearing; renderBlock(selNo); if(b.anchor_lat!=null) addAnchorMarker(b); }
+    function applyBearing(v){ const b=blockByNo(selNo); if(!b) return; b.bearing=parseFloat(v)||0; bR.value=b.bearing; bN.value=b.bearing; renderSoon(selNo); }
     bR.addEventListener('input', e => applyBearing(e.target.value));
     bN.addEventListener('input', e => applyBearing(e.target.value));
-    kN.addEventListener('input', e => { const b=blockByNo(selNo); if(!b) return; b.killa_m=parseFloat(e.target.value)||63.6; renderBlock(selNo); if(b.anchor_lat!=null) addAnchorMarker(b); });
+    kN.addEventListener('input', e => { const b=blockByNo(selNo); if(!b) return; b.killa_m=parseFloat(e.target.value)||63.6; renderSoon(selNo); });
 
     // save / clear
     document.getElementById('mbSave').addEventListener('click', () => {
@@ -410,7 +484,7 @@
         const bearing = ref.bearing || 0;
         const blockDim = 20 * killaM;                 // 4 murabbas * 5 killas
         const th = bearing*Math.PI/180, cos=Math.cos(th), sin=Math.sin(th);
-        const latR = (+ref.anchor_lat)*Math.PI/180;
+        const k = mPerDeg(+ref.anchor_lat);
         const minNo = Math.min(...state.map(b => parseInt(b.block_no,10)));
         const colOf = no => Math.floor((parseInt(no,10) - minNo)/20);
         const rowOf = no => (parseInt(no,10) - minNo) % 20;
@@ -420,8 +494,8 @@
             const dcol = colOf(b.block_no) - acol, drow = rowOf(b.block_no) - arow;
             const east = dcol*blockDim, north = -drow*blockDim;   // south is -north
             const eT = east*cos + north*sin, nT = -east*sin + north*cos;
-            b.anchor_lat = (+ref.anchor_lat) + nT/111320;
-            b.anchor_lon = (+ref.anchor_lon) + eT/(111320*Math.cos(latR));
+            b.anchor_lat = (+ref.anchor_lat) + nT/k.lat;
+            b.anchor_lon = (+ref.anchor_lon) + eT/k.lon;
             b.anchor_murabba = ref.anchor_murabba; b.anchor_killa = ref.anchor_killa;
             b.bearing = bearing; b.killa_m = killaM;
         });
@@ -455,8 +529,8 @@
             const mc = murabbaCell(mur), kc = killaCell(killa);
             return { x: col*20 + mc.col*5 + kc.col + 0.5, y: -(row*20 + mc.top*5 + kc.top + 0.5) };
         }
-        const lat0 = cps[0].lat, lon0 = cps[0].lon, cl = Math.cos(lat0*Math.PI/180);
-        const pts = cps.map(cp => { const l = localXY(cp.block, cp.mur, cp.killa); return { x:l.x, y:l.y, E:(cp.lon-lon0)*111320*cl, N:(cp.lat-lat0)*111320 }; });
+        const lat0 = cps[0].lat, lon0 = cps[0].lon, k0 = mPerDeg(lat0);
+        const pts = cps.map(cp => { const l = localXY(cp.block, cp.mur, cp.killa); return { x:l.x, y:l.y, E:(cp.lon-lon0)*k0.lon, N:(cp.lat-lat0)*k0.lat }; });
         const n = pts.length;
         let xm=0,ym=0,Em=0,Nm=0; pts.forEach(p=>{xm+=p.x;ym+=p.y;Em+=p.E;Nm+=p.N;}); xm/=n;ym/=n;Em/=n;Nm/=n;
         let na=0,nb=0,den=0;
@@ -466,7 +540,7 @@
         const tx = Em - (a*xm - b*ym), ty = Nm - (b*xm + a*ym);
         const killaSize = Math.sqrt(a*a + b*b);
         const bearing = -Math.atan2(b, a) * 180/Math.PI;
-        const toLL = (x,y) => { const E=a*x-b*y+tx, N=b*x+a*y+ty; return { lat: lat0 + N/111320, lon: lon0 + E/(111320*cl) }; };
+        const toLL = (x,y) => { const E=a*x-b*y+tx, N=b*x+a*y+ty; return { lat: lat0 + N/k0.lat, lon: lon0 + E/k0.lon }; };
         state.forEach(bl => {
             const col = Math.floor((parseInt(bl.block_no,10)-minNo)/20), row = (parseInt(bl.block_no,10)-minNo)%20;
             const mc = murabbaCell(1), kc = killaCell(1);
@@ -485,105 +559,99 @@
     document.getElementById('mbSaveAll').addEventListener('click', saveAll);
 
     // ---- Zoom helpers ----
+    // fitBounds (flyTo nahi): chhota zoom animate hota hai, bara zoom seedha jump — lamba "udna" aur atakna nahi.
+    function zoomTo(bounds, maxZoom){
+        map.fitBounds(bounds, { padding:[36,36], maxZoom: maxZoom || 20, animate:true });
+    }
     function fitAllBlocks(){
         let bounds = null;
         state.forEach(b => {
-            const built = buildBlock(b); if (!built || !built.outlines.features.length) return;
-            const bb = L.geoJSON(built.outlines).getBounds();
+            const f = blockFrame(b); if (!f) return;
+            const bb = toBounds(blockCorners(f));
             bounds = bounds ? bounds.extend(bb) : bb;
         });
-        if (bounds) map.flyToBounds(bounds.pad(0.08), { duration:0.6 });
-        else toast('Abhi koi block place nahi hua.');
+        if (bounds) zoomTo(bounds, 17); else toast('Abhi koi block place nahi hua.');
     }
-    let lastFocus = null; // aakhri dhoonde gaye block/murabba/killa ki bounds
+    let lastFocus = null, lastFocusZ = 20; // aakhri dhoonde gaye block/murabba/killa
     function zoomToSelection(){
-        if (lastFocus){ map.flyToBounds(lastFocus, { duration:0.6, maxZoom:20 }); return; }
-        const b = selNo && blockByNo(selNo), built = b && buildBlock(b);
-        if (built && built.outlines.features.length){ map.flyToBounds(L.geoJSON(built.outlines).getBounds().pad(0.1), { duration:0.6 }); return; }
-        toast('Pehle koi block / khasra chunein.');
+        if (lastFocus){ zoomTo(lastFocus, lastFocusZ); return; }
+        const f = selNo && blockByNo(selNo) && blockFrame(blockByNo(selNo));
+        if (f){ zoomTo(toBounds(blockCorners(f)), 17); return; }
+        toast('Pehle koi block / murabba chunein.');
     }
 
     // ---- Search: Block → Murabba → Khasra (killa) ----
-    let hlLayer = null;
-    function clearHighlight(){ if (hlLayer){ map.removeLayer(hlLayer); hlLayer = null; } }
+    // Bina highlight ke, seedha usi jagah zoom. Jagah grid se nikalti hai (Excel mein ho ya na ho),
+    // is liye 233/1 hamesha murabba 1 ki asal jagah par jata hai — block par nahi.
+    const findStatus = document.getElementById('mbFindStatus');
+    function setStatus(msg, bad){ if (findStatus){ findStatus.textContent = msg; findStatus.style.color = bad ? '#fda4af' : '#86efac'; } }
 
-    // Ek jagah: block, block/murabba ya block/murabba/killa par le jao aur chamka do
     function goTo(blockNo, murNo, killaNo){
+        blockNo = String(blockNo).trim();
         const b = blockByNo(blockNo);
-        if (!b){ toast('Block ' + blockNo + ' is mouza mein nahi.'); return; }
-        if (b.anchor_lat == null){ toast('Block ' + blockNo + ' abhi place nahi hua — pehle Auto-arrange karein.'); return; }
-        selectBlock(blockNo, true);                 // sidebar + controls bhi isi block par
-        const built = buildBlock(b); if (!built) return;
-        clearHighlight();
-        let feats = built.outlines.features, label = 'Block ' + blockNo, maxZ = 17, warn = null;
-        if (murNo){
-            const mf = built.outlines.features.filter(f => f.properties.murabba === murNo);
-            if (!mf.length){ warn = 'Murabba ' + murNo + ' is block ki Excel mein nahi — block dikha raha hun.'; }
-            else { feats = mf; label = blockNo + '/' + murNo; maxZ = 18.5; }
-        }
-        if (murNo && killaNo && !warn){
-            const kf = built.killas.features.filter(f => f.properties.murabba === murNo && f.properties.killa === killaNo);
-            if (!kf.length){ warn = 'Khasra ' + murNo + '//' + killaNo + ' Excel mein nahi — murabba dikha raha hun.'; }
-            else { feats = kf; label = 'Khasra ' + blockNo + '/' + murNo + '//' + killaNo; maxZ = 20; }
-        }
-        const fc = { type:'FeatureCollection', features:feats };
-        hlLayer = L.geoJSON(fc, { interactive:false, style:{ color:'#facc15', weight:4, fillColor:'#facc15', fillOpacity:.35, className:'mb-hl' } }).addTo(map);
-        lastFocus = hlLayer.getBounds().pad(feats.length === 1 && killaNo ? 1.2 : 0.15);
-        map.flyToBounds(lastFocus, { duration:0.8, maxZoom:maxZ });
-        toast(warn || (label + ' — mil gaya'));
+        if (!b){ setStatus('Block ' + blockNo + ' is mouza mein nahi.', true); return false; }
+        const f = blockFrame(b);
+        if (!f){ setStatus('Block ' + blockNo + ' abhi place nahi hua — pehle Auto-arrange karein.', true); return false; }
+        if (murNo && (murNo < 1 || murNo > 16)){ setStatus('Murabba 1 se 16 tak hota hai.', true); return false; }
+        if (killaNo && (killaNo < 1 || killaNo > 25)){ setStatus('Killa 1 se 25 tak hota hai.', true); return false; }
+        let corners, z, label;
+        if (murNo && killaNo){ corners = killaCorners(f, murNo, killaNo); z = 20;  label = blockNo + '/' + murNo + '//' + killaNo; }
+        else if (murNo){       corners = murabbaCorners(f, murNo);         z = 18.5; label = blockNo + '/' + murNo; }
+        else {                 corners = blockCorners(f);                  z = 17;  label = 'Block ' + blockNo; }
+        if (String(selNo) !== blockNo) selectBlock(blockNo, true);   // sidebar controls isi block ke
+        lastFocus = toBounds(corners); lastFocusZ = z;
+        zoomTo(lastFocus, z);
+        const inExcel = !murNo ? true : (killaNo ? killasOf(blockNo, murNo).includes(killaNo) : murabbasOf(blockNo).includes(murNo));
+        setStatus(label + (inExcel ? '' : '  (Excel mein data nahi — sirf jagah)'), false);
+        return true;
     }
 
     const fB = document.getElementById('mbFindBlock'), fM = document.getElementById('mbFindMur'), fK = document.getElementById('mbFindKilla');
-    function fillSelect(sel, items, empty, fmt){
-        sel.innerHTML = '<option value="">' + empty + '</option>' + items.map(v => '<option value="' + v + '">' + fmt(v) + '</option>').join('');
-        sel.disabled = !items.length;
-    }
     function murabbasOf(blockNo){
         const mm = MURABBAS[blockNo] || {};
-        return Object.keys(mm).filter(k => (mm[k] || []).length).map(Number).sort((a,b) => a-b);
+        return Object.keys(mm).filter(k => (mm[k] || []).length).map(Number);
     }
     function killasOf(blockNo, murNo){
         const mm = MURABBAS[blockNo] || {};
-        return (mm[murNo] || mm[String(murNo)] || []).map(Number).sort((a,b) => a-b);
+        return (mm[murNo] || mm[String(murNo)] || []).map(Number);
     }
-    fB.addEventListener('change', () => {
-        const bn = fB.value;
-        fillSelect(fM, bn ? murabbasOf(bn) : [], bn ? '— Saara block —' : '— Pehle block —', v => 'Murabba ' + v + '  (' + killasOf(bn, v).length + ' killay)');
-        fillSelect(fK, [], '— Pehle murabba —', v => v);
-        if (bn) goTo(bn);
-    });
-    fM.addEventListener('change', () => {
-        const bn = fB.value, mn = parseInt(fM.value, 10);
-        fillSelect(fK, mn ? killasOf(bn, mn) : [], mn ? '— Saara murabba —' : '— Pehle murabba —', v => 'Khasra ' + mn + '//' + v);
-        if (bn) goTo(bn, mn || null);
-    });
-    fK.addEventListener('change', () => {
-        const bn = fB.value, mn = parseInt(fM.value, 10), kn = parseInt(fK.value, 10);
-        if (bn) goTo(bn, mn || null, kn || null);
-    });
+    // Saare 16 murabbay / 25 killay dikhao; jin ka Excel data hai un par ✓
+    function fillMur(bn){
+        if (!bn){ fM.innerHTML = '<option value="">— Pehle block —</option>'; fM.disabled = true; return; }
+        let h = '<option value="">— Saara block —</option>';
+        for (let m = 1; m <= 16; m++){ const n = killasOf(bn, m).length; h += '<option value="' + m + '">' + bn + '/' + m + (n ? '  ✓ ' + n + ' killay' : '') + '</option>'; }
+        fM.innerHTML = h; fM.disabled = false;
+    }
+    function fillKilla(bn, mn){
+        if (!bn || !mn){ fK.innerHTML = '<option value="">— Pehle murabba —</option>'; fK.disabled = true; return; }
+        const have = killasOf(bn, mn);
+        let h = '<option value="">— Saara murabba —</option>';
+        for (let k = 1; k <= 25; k++) h += '<option value="' + k + '">' + mn + '//' + k + (have.includes(k) ? '  ✓' : '') + '</option>';
+        fK.innerHTML = h; fK.disabled = false;
+    }
+    fB.addEventListener('change', () => { fillMur(fB.value); fillKilla(null); if (fB.value) goTo(fB.value); });
+    fM.addEventListener('change', () => { const mn = parseInt(fM.value, 10) || null; fillKilla(fB.value, mn); if (fB.value) goTo(fB.value, mn); });
+    fK.addEventListener('change', () => { if (fB.value) goTo(fB.value, parseInt(fM.value, 10) || null, parseInt(fK.value, 10) || null); });
     document.getElementById('mbFindGo').addEventListener('click', () => {
-        if (!fB.value){ toast('Pehle block chunein.'); return; }
+        if (!fB.value){ setStatus('Pehle block chunein.', true); return; }
         goTo(fB.value, parseInt(fM.value, 10) || null, parseInt(fK.value, 10) || null);
     });
     document.getElementById('mbFindClear').addEventListener('click', () => {
-        fB.value = ''; fillSelect(fM, [], '— Pehle block —', v => v); fillSelect(fK, [], '— Pehle murabba —', v => v);
-        document.getElementById('mbSearch').value = ''; clearHighlight(); lastFocus = null;
+        fB.value = ''; fillMur(null); fillKilla(null);
+        document.getElementById('mbSearch').value = ''; lastFocus = null; setStatus('');
     });
 
-    // Text search: 232 · 232/16 · 232/16/15 · 232/16//15
+    // Likh kar: 233 · 233/1 · 233/1/5 · 233/1//5 · "233 1 5"
     function doSearch(q){
-        const parts = (q||'').trim().split(/[\/\s,-]+/).filter(Boolean);
+        const parts = (q||'').trim().split(/[\/\s,\-]+/).filter(Boolean);
         if (!parts.length) return;
-        const bn = parts[0], mn = parseInt(parts[1], 10) || null, kn = parseInt(parts[2], 10) || null;
-        if (blockByNo(bn)){   // dropdowns bhi wahi dikhayein (bina change event ke, warna map do baar udega)
-            fB.value = bn;
-            fillSelect(fM, murabbasOf(bn), '— Saara block —', v => 'Murabba ' + v + '  (' + killasOf(bn, v).length + ' killay)');
-            fillSelect(fK, mn ? killasOf(bn, mn) : [], mn ? '— Saara murabba —' : '— Pehle murabba —', v => 'Khasra ' + mn + '//' + v);
-            fM.value = mn ? String(mn) : ''; fK.value = kn ? String(kn) : '';
-        }
-        goTo(bn, mn, kn);
+        const bn = parts[0], mn = parseInt(parts[1], 10) || null, kn = mn ? (parseInt(parts[2], 10) || null) : null;
+        if (!goTo(bn, mn, kn)) return;
+        fB.value = bn; fillMur(bn); fM.value = mn ? String(mn) : '';
+        fillKilla(bn, mn); fK.value = kn ? String(kn) : '';   // dropdowns bhi wahi dikhayein (map dobara nahi hilta)
     }
-    document.getElementById('mbSearch').addEventListener('keydown', e => { if (e.key === 'Enter'){ e.preventDefault(); doSearch(e.target.value); } });
+    const sIn = document.getElementById('mbSearch');
+    sIn.addEventListener('keydown', e => { if (e.key === 'Enter'){ e.preventDefault(); doSearch(sIn.value); } });
 
     // ---- Move the whole map: click where you want the handle, then drag it; all blocks shift together ----
     let moveHandle = null, moveMode = false, movePrev = null, moveRaf = false;
